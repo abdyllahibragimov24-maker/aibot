@@ -1,0 +1,107 @@
+!pip install -q pyTelegramBotAPI google-generativeai
+
+import telebot
+import google.generativeai as genai
+from telebot import types
+
+TELEGRAM_TOKEN = "ТВОЙ_ТОКЕН"
+GEMINI_KEY = "ТВОЙ_КЛЮЧ"
+ADMIN_ID = 123456789  # твой chat_id (узнай через @userinfobot)
+
+genai.configure(api_key=GEMINI_KEY)
+model = genai.GenerativeModel("gemini-3.5-flash-lite")
+bot = telebot.TeleBot(TELEGRAM_TOKEN)
+
+# Чёрный список (кто в нём — игнорируется ботом)
+banned = set()
+# Флаг паузы ИИ
+ai_enabled = True
+
+PROMPT = """Ты — дружелюбный ассистент. Отвечай на любые вопросы.
+ЗАПРЕЩЕНО: 18+, секс, эротика, насилие, наркотики, оружие, суицид, взлом.
+Если вопрос нарушает правила — вежливо откажись и предложи другую тему.
+Отвечай кратко, по-русски."""
+
+# --- Команды управления ---
+@bot.message_handler(commands=['start'])
+def cmd_start(message):
+    if message.from_user.id == ADMIN_ID:
+        bot.reply_to(message, "Ты админ. Бот работает.\nКоманды:\n/stop_ai — пауза ИИ\n/start_ai — включить ИИ\n/ban — забанить (ответом на сообщение)\n/unban — разбанить (ответом)\n/status — статус")
+
+@bot.message_handler(commands=['stop_ai'])
+def cmd_stop(message):
+    global ai_enabled
+    if message.from_user.id != ADMIN_ID:
+        return
+    ai_enabled = False
+    bot.reply_to(message, "ИИ на паузе. Ты можешь отвечать вручную.")
+
+@bot.message_handler(commands=['start_ai'])
+def cmd_start_ai(message):
+    global ai_enabled
+    if message.from_user.id != ADMIN_ID:
+        return
+    ai_enabled = True
+    bot.reply_to(message, "ИИ снова работает.")
+
+@bot.message_handler(commands=['status'])
+def cmd_status(message):
+    if message.from_user.id != ADMIN_ID:
+        return
+    bot.reply_to(message, f"ИИ: {'вкл' if ai_enabled else 'выкл'}\nЗабанено: {len(banned)}")
+
+@bot.message_handler(commands=['ban'])
+def cmd_ban(message):
+    if message.from_user.id != ADMIN_ID:
+        return
+    if not message.reply_to_message:
+        bot.reply_to(message, "Ответь на сообщение пользователя командой /ban.")
+        return
+    target = message.reply_to_message.from_user
+    banned.add(target.id)
+    bot.reply_to(message, f"Пользователь {target.first_name} добавлен в чёрный список бота.")
+
+@bot.message_handler(commands=['unban'])
+def cmd_unban(message):
+    if message.from_user.id != ADMIN_ID:
+        return
+    if not message.reply_to_message:
+        bot.reply_to(message, "Ответь на сообщение командой /unban.")
+        return
+    target = message.reply_to_message.from_user
+    banned.discard(target.id)
+    bot.reply_to(message, f"Пользователь {target.first_name} разбанен.")
+
+# --- Основной обработчик ---
+@bot.message_handler(func=lambda m: True)
+def handle(message):
+    global ai_enabled
+    uid = message.from_user.id
+
+    # Если админ пишет вручную (не команда) — просто уведомление тебе, но если нужно отвечать вручную другому пользователю, мы это делаем через реплай
+    if uid in banned:
+        return
+
+    # Уведомление админу о каждом сообщении от других пользователей
+    if uid != ADMIN_ID:
+        try:
+            bot.send_message(ADMIN_ID, f"Сообщение от {message.from_user.first_name} (@{message.from_user.username}):\n{message.text}")
+        except:
+            pass
+
+    # Если ИИ выключен — бот молчит
+    if not ai_enabled:
+        return
+
+    # ИИ отвечает
+    try:
+        response = model.generate_content(PROMPT + "\n\nПользователь: " + (message.text or ""))
+        if uid == ADMIN_ID:
+            bot.reply_to(message, response.text)
+        else:
+            bot.send_message(uid, response.text)
+    except Exception as e:
+        bot.send_message(ADMIN_ID, f"Ошибка ИИ: {e}")
+
+print("Бот запущен...")
+bot.polling()
